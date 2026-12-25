@@ -1,0 +1,64 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      mongodb:
+        image: mongo:8.0
+        ports: ["27017:27017"]
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping: 1}).ok'"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+      - run: pip install -r requirements/app.txt -r requirements/dev.txt pip-audit
+      - run: ruff check . && ruff format --check .
+      - run: mypy
+      - run: pytest --cov
+      - name: Known vulnerabilities in what we ship
+        run: pip-audit --no-deps --disable-pip -r requirements/app.txt
+
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 -m scripts.make_secrets
+      - run: docker compose up --build --detach --wait
+      - run: python3 -m scripts.smoke
+      - name: Metrics are on their own port
+        run: |
+          curl --fail --silent localhost:9100/metrics | grep http_requests_total
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' localhost:8000/metrics)" = 404
+      - name: Data survives a restart
+        run: |
+          python3 -m scripts.smoke --remember /tmp/task-id
+          docker compose down
+          docker compose up --detach --wait
+          python3 -m scripts.smoke --recall /tmp/task-id
+      - if: always()
+        run: docker compose logs --tail 60 && docker compose down --volumes
+
+  kubernetes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: bash scripts/cluster_test.sh

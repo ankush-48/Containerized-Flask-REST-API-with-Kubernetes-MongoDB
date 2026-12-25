@@ -1,0 +1,7 @@
+-c app.txt
+mypy
+pytest
+pytest-cov
+ruff
+types-PyYAML
+pyyaml

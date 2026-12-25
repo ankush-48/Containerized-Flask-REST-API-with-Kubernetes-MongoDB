@@ -1,0 +1,29 @@
+# Used by the cluster test: a pod that is not the API must not reach the database.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: outsider
+  namespace: task-api
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+  containers:
+    - name: outsider
+      image: task-api:local
+      command:
+        - python
+        - -c
+        - |
+          import os, socket, sys
+          # An address, not a name: DNS is blocked too, and that must not be what we measure.
+          try:
+              socket.create_connection((os.environ["DATABASE_IP"], 27017), timeout=5)
+          except OSError as error:
+              print("blocked:", error)
+              sys.exit(0)
+          sys.exit("the database accepted a connection from an outsider")
+      env: [{ name: DATABASE_IP, value: "replaced by the test" }]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: { drop: ["ALL"] }

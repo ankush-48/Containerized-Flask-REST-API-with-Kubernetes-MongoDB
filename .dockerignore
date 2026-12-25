@@ -1,0 +1,5 @@
+**
+!src/**
+!requirements/app.txt
+!gunicorn.conf.py
+**/__pycache__

@@ -1,0 +1,81 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: task-api
+  labels: { app: task-api }
+spec:
+  # No `replicas`: the autoscaler owns it, and a value here would undo its work on every apply.
+  selector:
+    matchLabels: { app: task-api }
+  strategy:
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  template:
+    metadata:
+      labels: { app: task-api }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9100"
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 35
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app: task-api }
+      containers:
+        - name: api
+          image: task-api
+          ports:
+            - { name: http, containerPort: 8000 }
+            - { name: metrics, containerPort: 9100 }
+          env:
+            - { name: MONGO_HOST, value: "mongodb:27017" }
+            - { name: MONGO_DATABASE, value: tasks }
+            - { name: MONGO_USER, value: task-api }
+            - name: MONGO_PASSWORD
+              valueFrom: { secretKeyRef: { name: task-api, key: MONGO_PASSWORD } }
+            - name: API_TOKEN
+              valueFrom: { secretKeyRef: { name: task-api, key: API_TOKEN } }
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 2
+            failureThreshold: 30
+          # Liveness ignores the database: restarting every API pod would not repair it.
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet: { path: /ready, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 2
+          lifecycle:
+            # Keep serving while the cluster removes this pod from the Service.
+            preStop: { exec: { command: ["sleep", "5"] } }
+          resources:
+            requests: { cpu: 100m, memory: 96Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: tmp, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: task-api
+  labels: { app: task-api }
+spec:
+  selector: { app: task-api }
+  ports:
+    - { name: http, port: 80, targetPort: http }

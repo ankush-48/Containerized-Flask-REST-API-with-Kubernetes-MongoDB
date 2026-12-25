@@ -1,4 +1,11 @@
 venv/
+.venv/
 __pycache__/
 *.pyc
+.coverage
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+# Written by scripts/make_secrets.py
 .env
+deploy/local/*.env

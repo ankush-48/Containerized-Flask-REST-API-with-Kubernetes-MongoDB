@@ -1,0 +1,55 @@
+# python -m scripts.make_secrets && docker compose up --build
+services:
+  mongodb:
+    image: mongo:8.0
+    command: ["--wiredTigerCacheSizeGB", "0.25"]
+    user: "999:999"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?run python -m scripts.make_secrets}
+      APP_DATABASE: tasks
+      APP_USER: task-api
+      APP_PASSWORD: ${MONGO_PASSWORD:?run python -m scripts.make_secrets}
+    volumes:
+      - data:/data/db
+      - ./deploy/base/create-app-user.js:/docker-entrypoint-initdb.d/create-app-user.js:ro
+    healthcheck:
+      # The container's own name, because setup runs a temporary server on localhost only.
+      test: ["CMD-SHELL", "mongosh --quiet --host $$(hostname) --eval 'db.adminCommand({ping: 1}).ok'"]
+      interval: 5s
+      timeout: 5s
+      start_period: 20s
+      retries: 10
+    read_only: true
+    tmpfs: ["/tmp", "/data/configdb"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 768m
+    restart: unless-stopped
+
+  api:
+    build: .
+    image: task-api:local
+    environment:
+      MONGO_HOST: mongodb:27017
+      MONGO_DATABASE: tasks
+      MONGO_USER: task-api
+      MONGO_PASSWORD: ${MONGO_PASSWORD}
+      API_TOKEN: ${API_TOKEN:?run python -m scripts.make_secrets}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      RATE_LIMIT: ${RATE_LIMIT:-300 per minute}
+    ports:
+      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:9100:9100"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    restart: unless-stopped
+
+volumes:
+  data:

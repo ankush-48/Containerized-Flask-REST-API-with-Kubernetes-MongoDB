@@ -1,517 +1,169 @@
-# 🚀 Flask + MongoDB on Kubernetes
+# Flask and MongoDB on Kubernetes
 
-![Python](https://img.shields.io/badge/Python-3.11-blue?style=for-the-badge\&logo=python)
-![Flask](https://img.shields.io/badge/Flask-REST_API-black?style=for-the-badge\&logo=flask)
-![MongoDB](https://img.shields.io/badge/MongoDB-Database-green?style=for-the-badge\&logo=mongodb)
-![Docker](https://img.shields.io/badge/Docker-Containerized-blue?style=for-the-badge\&logo=docker)
-![Kubernetes](https://img.shields.io/badge/Kubernetes-Orchestrated-326CE5?style=for-the-badge\&logo=kubernetes)
+[![CI](https://github.com/ankush-48/Containerized-Flask-REST-API-with-Kubernetes-MongoDB/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ankush-48/Containerized-Flask-REST-API-with-Kubernetes-MongoDB/actions/workflows/ci.yml)
 
----
+A small task API whose real subject is **running a service properly on Kubernetes**: deploying without dropped
+requests, surviving the loss of the database pod, scaling on load, and giving every part only the access it needs.
 
-# 📖 Project Overview
+Those are easy to claim in a README, so every push to `main` creates a three-node cluster in CI and tests them:
 
-This project demonstrates the deployment of a **Dockerized Flask REST API** integrated with **MongoDB** on a **Kubernetes (Minikube)** cluster.
+| Promise                                | How [`scripts/cluster_test.sh`](scripts/cluster_test.sh) checks it                      |
+| -------------------------------------- | --------------------------------------------------------------------------------------- |
+| A rollout drops no requests            | Restarts the API while a client keeps calling it. One failed request fails the build    |
+| Data outlives the database pod         | Stores a task, deletes the MongoDB pod, waits for a new one and reads the task back      |
+| Only the API can reach the database    | Starts another pod in the same namespace, which must fail to connect                     |
+| Nothing runs as root                   | The namespace enforces the `restricted` Pod Security Standard, so such pods are rejected |
+| The autoscaler works                   | Waits until it reports real CPU use                                                      |
 
-The application uses Kubernetes best practices including:
+## Quick start
 
-* Deployment with multiple replicas
-* StatefulSet for MongoDB
-* Persistent Volume Claims (PVC)
-* Kubernetes Secrets
-* ClusterIP & NodePort Services
-* Horizontal Pod Autoscaler (HPA)
-* CPU & Memory Resource Requests/Limits
-* Kubernetes DNS Service Discovery
+**Docker Compose**, with Docker and Python 3.11 or newer:
 
-The objective is to build a scalable, secure, and persistent cloud-native application.
-
----
-
-# ✨ Features
-
-* 🐍 Flask REST API
-* 🍃 MongoDB Database
-* 🔐 MongoDB Authentication
-* 📦 Dockerized Application
-* ☸️ Kubernetes Deployment
-* 📈 Horizontal Pod Autoscaling
-* 💾 Persistent Storage (PVC)
-* 🔑 Kubernetes Secrets
-* 🌐 Service Discovery using Kubernetes DNS
-* ⚖️ Resource Requests & Limits
-* 🔄 High Availability (2 Flask Replicas)
-
----
-
-# 🏗️ Architecture
-
-```text
-                        User
-                          │
-                          ▼
-                  +----------------+
-                  | NodePort Service|
-                  +----------------+
-                          │
-            ┌─────────────┴─────────────┐
-            ▼                           ▼
-     +---------------+          +---------------+
-     | Flask Pod #1  |          | Flask Pod #2  |
-     +---------------+          +---------------+
-               │                       │
-               └──────────┬────────────┘
-                          │
-                    ClusterIP Service
-                          │
-                          ▼
-               +----------------------+
-               | MongoDB StatefulSet  |
-               +----------------------+
-                          │
-                          ▼
-              Persistent Volume Claim
+```sh
+git clone https://github.com/ankush-48/Containerized-Flask-REST-API-with-Kubernetes-MongoDB.git
+cd Containerized-Flask-REST-API-with-Kubernetes-MongoDB
+python -m scripts.make_secrets    # random passwords, in files Git ignores
+docker compose up --build --detach --wait
+python -m scripts.smoke           # creates, changes, lists and deletes a task
 ```
 
----
+**Kubernetes**, with [kind](https://kind.sigs.k8s.io/) and kubectl as well. This one command creates the cluster,
+deploys and runs every check above, and leaves the API at <http://localhost:8080>:
 
-# 📁 Project Structure
-
-```text
-flask-mongodb-app/
-│
-├── app.py
-├── Dockerfile
-├── requirements.txt
-├── README.md
-│
-├── flask-deployment.yaml
-├── flask-service.yaml
-├── flask-hpa.yaml
-│
-├── mongodb-deployment.yaml
-├── mongodb-service.yaml
-│
-└── images/
+```sh
+bash scripts/cluster_test.sh
+kind delete cluster --name task-api    # when you are done
 ```
 
----
+<details>
+<summary>On Minikube, step by step</summary>
 
-# 🛠️ Technologies Used
-
-| Technology | Purpose                  |
-| ---------- | ------------------------ |
-| Python     | Backend                  |
-| Flask      | REST API                 |
-| MongoDB    | Database                 |
-| Docker     | Containerization         |
-| Kubernetes | Container Orchestration  |
-| Minikube   | Local Kubernetes Cluster |
-| kubectl    | Kubernetes CLI           |
-
----
-
-# 📦 Prerequisites
-
-* Docker
-* Kubernetes / Minikube
-* kubectl
-* Python 3.8+
-* Git
-
----
-
-# 🐳 Build Docker Image
-
-```bash
-docker build -t flask-mongodb-app .
+```sh
+minikube start --cni calico            # a network plugin that enforces network policies
+minikube addons enable metrics-server
+python -m scripts.make_secrets
+minikube image build -t task-api:local .
+kubectl apply -k deploy/local
+kubectl -n task-api rollout status deployment/task-api
+minikube service task-api -n task-api --url
 ```
 
-### Using Minikube Docker Environment
+CI tests kind, not Minikube.
 
-```cmd
-FOR /f "tokens=*" %i IN ('minikube -p minikube docker-env --shell cmd') DO @%i
+</details>
 
-docker build -t flask-mongodb-app .
+## Architecture
+
+```mermaid
+flowchart LR
+    U[Client] -->|node port| S[Service]
+    subgraph ns [Namespace: restricted, traffic denied by default]
+        S --> A1[API pod]
+        S --> A2[API pod]
+        H[Autoscaler<br/>2 to 6 pods] -.-> A1
+        H -.-> A2
+        A1 --> DB[(MongoDB<br/>StatefulSet)]
+        A2 --> DB
+        DB --- V[Persistent volume]
+        O[Any other pod] -. blocked .-x DB
+    end
+    P[Prometheus] -.->|port 9100| A1
 ```
 
----
+| Path                         | Responsibility                                                              |
+| ---------------------------- | --------------------------------------------------------------------------- |
+| `src/task_api/routes.py`     | HTTP: parse with Pydantic, check the token, call the repository             |
+| `src/task_api/repository.py` | The only code that knows MongoDB: queries, indexes, retries, error mapping  |
+| `src/task_api/app.py`        | Request ids, rate limit, one error format, logs and metrics                 |
+| `deploy/base`                | Kubernetes manifests that fit any cluster                                   |
+| `deploy/local`               | What differs on a laptop: node port, local image, generated secrets         |
 
-# ☁️ Push Image to Docker Hub
+## Why I built it this way
 
-Login
+| Decision                                                  | Reason                                                                                                              | What it costs                                                                 |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| Liveness ignores the database, readiness checks it        | If MongoDB is down, restarting every API pod makes things worse. They should only stop receiving traffic            | A pod with a broken connection pool is not restarted automatically            |
+| Pods wait 5 seconds before shutting down                  | The cluster keeps routing to a pod briefly after telling it to stop. Exiting at once drops those requests           | Rollouts take a little longer                                                 |
+| No replica count in the Deployment                        | The autoscaler owns that number. Stating it too would reset the scale on every deploy                               | You have to look at the autoscaler to see it                                  |
+| One Gunicorn process with threads per pod                 | Kubernetes already scales processes, and one process keeps metrics and memory limits simple                         | A pod uses about one CPU core at most                                         |
+| The API's database user can only read and write its data  | A leaked API password does not give away the server. The API pod never receives the root password                   | One setup script                                                              |
+| Changes need the version you read (`If-Match`)            | Two people editing the same task cannot silently overwrite each other                                               | Clients read before they write                                                |
+| `Idempotency-Key` with a unique index                     | A client that lost the reply can retry safely, even if both attempts arrive together on different pods              | One more index                                                                |
+| Cursor pages instead of page numbers                      | Later pages stay as fast as the first, and new tasks do not shift the rows between pages                            | No jumping to page 50                                                         |
+| Kustomize instead of Helm                                 | There is one application and little to vary. Plain manifests are easier to read and check                           | No packaged releases or built-in rollback history                             |
 
-```bash
-docker login
+## API
+
+Changing anything needs `Authorization: Bearer <API_TOKEN>`; reading does not. Errors always look like
+`{"error": {"code", "message", "requestId"}}`, and the request id is also in the `X-Request-Id` header and the logs.
+
+| Method and path            | Purpose                                                              | Notable replies                                 |
+| -------------------------- | -------------------------------------------------------------------- | ----------------------------------------------- |
+| `POST /api/v1/tasks`       | Create. Accepts an `Idempotency-Key`                                 | 201; 200 for a repeat; 409 key used differently |
+| `GET /api/v1/tasks`        | List, newest first: `status`, `priority`, `limit`, `cursor`          | 422 for a wrong filter                          |
+| `GET /api/v1/tasks/<id>`   | Read one. The version is in `ETag`                                   | 404                                             |
+| `PATCH /api/v1/tasks/<id>` | Change the fields you send. Needs `If-Match`                         | 412 someone was faster; 428 header missing      |
+| `DELETE /api/v1/tasks/<id>` | Delete                                                              | 204                                             |
+| `GET /health`, `/ready`    | Process is up; database is reachable                                 | 503                                             |
+| `GET :9100/metrics`        | Prometheus: requests and latency by route, on a port the Service does not publish |                                    |
+
+```sh
+TOKEN=$(sed -n 's/^API_TOKEN=//p' .env)
+
+curl -X POST http://localhost:8000/api/v1/tasks \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: first-task' -d '{"title":"Learn Kubernetes","priority":"high"}'
+
+curl 'http://localhost:8000/api/v1/tasks?status=todo&limit=10'
 ```
 
-Tag Image
+A task has `title`, `description`, `status` (`todo`, `doing`, `done`), `priority` (`low`, `medium`, `high`) and `dueOn`.
 
-```bash
-docker tag flask-mongodb-app <dockerhub-username>/flask-mongodb-app:latest
+## Performance
+
+`python -m scripts.bench`: 300 calls each, 10,000 stored tasks, on a Windows 11 laptop. The calls go straight into the
+app, so they include validation and MongoDB but no web server or network.
+
+| Operation                       | p50    | p95    |
+| ------------------------------- | ------ | ------ |
+| Read one task                   | 0.8 ms | 1.5 ms |
+| List 20 by status               | 1.4 ms | 2.7 ms |
+| List 20, starting from a cursor | 1.2 ms | 2.0 ms |
+| Create, with an idempotency key | 0.9 ms | 1.5 ms |
+| Update, with a version check    | 1.0 ms | 1.7 ms |
+
+### What would break first
+
+1. **MongoDB is a single pod.** If it moves, the API answers 503 until it is back, usually well under a minute. A real
+   deployment needs a three-member replica set, through the MongoDB operator or a managed service, plus backups.
+2. **The rate limit counts per pod.** Six pods allow six times the limit. A shared Redis store fixes that.
+3. **The database becomes the bottleneck before the API does.** Beyond a few pods, more of them mostly add
+   connections. Read replicas or a cache come next.
+4. **There is one shared token.** Several clients need their own identities, for example OAuth through an API gateway.
+5. **Traffic is plain HTTP.** In a public cluster, an ingress with TLS belongs in front of the Service.
+
+## Testing
+
+```sh
+pip install -r requirements/app.txt -r requirements/dev.txt
+docker run --rm -d -p 27017:27017 mongo:8.0
+ruff check . && mypy && pytest --cov
 ```
 
-Push Image
+The 40 tests use a real MongoDB and cover 99% of the code. They include simultaneous edits and retries, lost database
+replies, pages that change while being read, and a database that is down. CI also audits the dependencies, tests the
+Compose stack and runs the cluster checks above.
 
-```bash
-docker push <dockerhub-username>/flask-mongodb-app:latest
-```
+To run the API without a container, set `API_TOKEN` and use
+`PYTHONPATH=src flask --app task_api.wsgi run --port 8000`. [`.env.example`](.env.example) lists every setting.
 
-Update the deployment image:
+## Deployment
 
-```yaml
-image: <dockerhub-username>/flask-mongodb-app:latest
-imagePullPolicy: Always
-```
+The interesting part of this project is the cluster, so it is not hosted anywhere; the CI run is the live proof. To use
+a cloud cluster (EKS, GKE or AKS), push the image to a registry, copy `deploy/local` to a new overlay, replace the node
+port with an ingress and take secrets from the provider's secret store.
 
----
+Passwords are read by MongoDB only when its volume is empty. Changing them later means changing them in the database
+too, or deleting the volume.
 
-# 🔐 Create Kubernetes Secret
-
-```cmd
-kubectl create secret generic mongodb-secret ^
---from-literal=username=admin ^
---from-literal=password=password
-```
-
----
-
-# 🚀 Deploy the Application
-
-```bash
-kubectl apply -f mongodb-service.yaml
-kubectl apply -f mongodb-deployment.yaml
-
-kubectl apply -f flask-deployment.yaml
-kubectl apply -f flask-service.yaml
-
-kubectl apply -f flask-hpa.yaml
-```
-
----
-
-# 🔍 Verify Deployment
-
-```bash
-kubectl get pods
-
-kubectl get services
-
-kubectl get pvc
-
-kubectl get hpa
-
-kubectl top pod
-```
-
----
-
-# 🌐 Access the Application
-
-```bash
-minikube service flask-service --url
-```
-
-Example Output
-
-```
-http://127.0.0.1:59655
-```
-
----
-
-# 📡 API Endpoints
-
-### Home
-
-```
-GET /
-```
-
-Response
-
-```
-Welcome to the Flask app! The current time is...
-```
-
----
-
-### Insert Data
-
-```
-POST /data
-```
-
-Example
-
-```json
-{
-    "sampleKey":"FinalTest"
-}
-```
-
----
-
-### Retrieve Data
-
-```
-GET /data
-```
-
-Example Response
-
-```json
-[
-   {
-      "sampleKey":"FinalTest"
-   }
-]
-```
-
----
-
-# 🌐 Kubernetes DNS Resolution
-
-The Flask application connects to MongoDB using the Kubernetes Service name:
-
-```
-mongodb
-```
-
-Instead of using an IP address, Kubernetes automatically resolves the service name through its internal DNS service.
-
-```
-Flask Pod
-     │
-     ▼
-mongodb
-     │
-     ▼
-ClusterIP
-     │
-     ▼
-MongoDB Pod
-```
-
-This approach provides reliable service discovery even when pod IP addresses change.
-
----
-
-# 📊 Resource Management
-
-Resource Requests reserve the minimum CPU and Memory required by a container.
-
-Resource Limits prevent containers from consuming excessive resources.
-
-Configured Values
-
-| Resource | Request | Limit |
-| -------- | ------- | ----- |
-| CPU      | 200m    | 500m  |
-| Memory   | 250Mi   | 500Mi |
-
-These values improve scheduling, cluster stability, and enable CPU-based Horizontal Pod Autoscaling.
-
----
-
-# 📈 Horizontal Pod Autoscaler (HPA)
-
-Configuration
-
-| Parameter        | Value |
-| ---------------- | ----- |
-| Minimum Replicas | 2     |
-| Maximum Replicas | 5     |
-| Target CPU       | 70%   |
-
-Verification
-
-```bash
-kubectl get hpa
-```
-
-Example
-
-```
-cpu: 1%/70%
-```
-
----
-
-# 💾 Persistent Storage
-
-MongoDB stores its data using:
-
-* Persistent Volume Claim (PVC)
-* StatefulSet
-* Mounted Storage
-
-This ensures that database data remains available even after pod restarts or recreation.
-
----
-
-# 🔒 Security
-
-MongoDB credentials are securely managed using Kubernetes Secrets.
-
-```
-Username : admin
-
-Password : Stored as Kubernetes Secret
-```
-
-Sensitive credentials are never hardcoded inside the application.
-
----
-
-# 🎯 Design Choices
-
-| Component   | Reason                                       |
-| ----------- | -------------------------------------------- |
-| Deployment  | Flask is stateless and easy to scale         |
-| StatefulSet | MongoDB requires stable identity and storage |
-| ClusterIP   | Internal communication only                  |
-| NodePort    | External access from local machine           |
-| PVC         | Persistent database storage                  |
-| Secret      | Secure credential management                 |
-| HPA         | Automatic scaling based on CPU usage         |
-
----
-
-# 🧪 Testing Scenarios
-
-### ✅ Flask API
-
-* Verified home endpoint
-* Verified POST requests
-* Verified GET requests
-
-### ✅ MongoDB
-
-* Authentication enabled
-* Successful insertions
-* Successful retrieval of stored data
-
-### ✅ Persistent Storage
-
-* Confirmed PVC creation
-* Data persists after pod restart
-
-### ✅ Metrics Server
-
-Verified resource usage
-
-```bash
-kubectl top pod
-```
-
-### ✅ Horizontal Pod Autoscaler
-
-Verified HPA configuration
-
-```bash
-kubectl get hpa
-```
-
-Output
-
-```
-cpu: 0%/70%
-```
-
-### ✅ Database Connectivity
-
-Successfully connected Flask to authenticated MongoDB using Kubernetes DNS Service Discovery.
-
----
-
-# 📌 Future Improvements
-
-* Deploy on AWS EKS / Azure AKS / Google GKE
-* Configure Ingress Controller
-* Add HTTPS using TLS
-* Integrate Prometheus & Grafana
-* Implement CI/CD using GitHub Actions
-* Deploy using Helm Charts
-
----
-
-# 🎉 Project Outcome
-
-Successfully developed and deployed a **production-style cloud-native application** using Docker and Kubernetes.
-
-The project demonstrates:
-
-* Containerization with Docker
-* Kubernetes Deployments
-* StatefulSets
-* Persistent Storage
-* Kubernetes Secrets
-* Horizontal Pod Autoscaling
-* Service Discovery
-* Resource Management
-* MongoDB Authentication
-* Scalable REST API Deployment
-
-# 📸 Screenshots
-
-## 🟢 Kubernetes Pods
-
-The Flask application is deployed with **2 replicas**, while MongoDB runs as a **StatefulSet**.
-
-![Kubernetes Pods](images/Pods.png)
-
----
-
-## 🌐 Kubernetes Services
-
-Flask is exposed using a **NodePort Service**, while MongoDB uses a **ClusterIP Service** for internal communication.
-
-![Kubernetes Services](images/Services.png)
-
----
-
-## 💾 Persistent Volume Claim (PVC)
-
-MongoDB stores its data using a Persistent Volume Claim to ensure data persists across pod restarts.
-
-![PVC](images/Pvc.png)
-
----
-
-## 📈 Horizontal Pod Autoscaler (HPA)
-
-The Horizontal Pod Autoscaler monitors CPU utilization and automatically scales the Flask deployment between **2 and 5 replicas** when CPU usage exceeds **70%**.
-
-![HPA](images/hpa.png)
-
----
-
-## 📊 HPA Details
-
-The HPA status confirms that CPU metrics are being collected successfully and that autoscaling is active.
-
-![HPA Details](images/hpa-details.png)
-
----
-
-## 📉 Resource Metrics
-
-Metrics Server provides CPU and memory usage for each pod, enabling the HPA to make scaling decisions.
-
-![Metrics](images/metrics.png)
-
----
-
-## 🏠 Flask Application
-
-Home page of the deployed Flask application.
-
-![Flask Home](images/home.png)
-
----
-
-## 📦 Database API Response
-
-Response from the `/data` endpoint, demonstrating successful interaction with MongoDB.
-
-![API Response](images/api.png)
+[Screenshots of the first version on Minikube](docs/v1-screenshots) are kept for reference.

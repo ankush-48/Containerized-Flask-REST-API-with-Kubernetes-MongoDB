@@ -1,0 +1,21 @@
+# For kind or Minikube: a node port, a locally built image and generated secrets.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: task-api
+resources:
+  - namespace.yaml
+  - ../base
+images:
+  - name: task-api
+    newTag: local
+# Files written by scripts/make_secrets.py and ignored by Git.
+secretGenerator:
+  - name: task-api
+    envs: [task-api.env]
+  - name: mongodb
+    envs: [mongodb.env]
+patches:
+  - target: { kind: Service, name: task-api }
+    patch: |-
+      - { op: add, path: /spec/type, value: NodePort }
+      - { op: add, path: /spec/ports/0/nodePort, value: 30080 }

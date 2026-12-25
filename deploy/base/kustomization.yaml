@@ -1,0 +1,11 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - api.yaml
+  - autoscaling.yaml
+  - mongodb.yaml
+  - network.yaml
+configMapGenerator:
+  - name: mongodb-setup
+    files: [create-app-user.js]
+# Expects two secrets from the overlay, `task-api` and `mongodb`. None are stored here.

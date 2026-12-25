@@ -1,0 +1,8 @@
+flask
+flask-limiter
+gunicorn
+prometheus-client
+pydantic
+pydantic-settings
+pymongo
+tenacity

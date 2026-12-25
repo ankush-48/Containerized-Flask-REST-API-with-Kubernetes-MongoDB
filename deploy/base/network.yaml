@@ -1,0 +1,38 @@
+# Nothing in this namespace talks to anything else unless a rule below allows it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-by-default
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: task-api
+spec:
+  podSelector:
+    matchLabels: { app: task-api }
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - ports: [{ port: 8000 }]
+    - from: [{ namespaceSelector: { matchLabels: { purpose: monitoring } } }]
+      ports: [{ port: 9100 }]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: mongodb } } }]
+      ports: [{ port: 27017 }]
+    - to: [{ namespaceSelector: {}, podSelector: { matchLabels: { k8s-app: kube-dns } } }]
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mongodb
+spec:
+  podSelector:
+    matchLabels: { app: mongodb }
+  policyTypes: ["Ingress"]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app: task-api } } }]
+      ports: [{ port: 27017 }]
